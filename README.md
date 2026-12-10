@@ -24,6 +24,35 @@ IMAGE_FSTYPES += "partup"
 | `PARTUP_SECTIONS`        | Names of optional `# BEGIN_<NAME>` / `# END_<NAME>` blocks; enabled by `PARTUP_SECTION_<name> = "1"` |
 | `PARTUP_ARRAYS`          | Names of `# ARRAY_<NAME>` templates, expanded from `PARTUP_ARRAY_<name>`, replacing `@KEY@`          |
 
+## Flash types
+
+A `.partup` package targets one flash type. Flash types are plain names, no
+type is known to the class code. `PARTUP_FLASH_TYPE_DEFAULT` (default `mmc`)
+is the type of the classic `partup` image type and is always available. Further
+types are listed in `PARTUP_FLASH_TYPES` and use the image type
+`partup-<type>`.
+
+| Variable                       | Description                                                                        |
+|--------------------------------|------------------------------------------------------------------------------------|
+| `PARTUP_FLASH_TYPE_DEFAULT`    | Type of the `partup` image type (default `mmc`)                                    |
+| `PARTUP_FLASH_TYPES`           | Additional flash type names                                                        |
+| `PARTUP_FLASH_TYPES_AUTO`      | `1`: add `partup-<type>` to `IMAGE_FSTYPES` for types in `MACHINE_FEATURES`        |
+| `PARTUP_FLASH_TYPES_NAMING`    | `1`: name packages `<image>.<type>.partup` instead of `<image>.rootfs.partup`      |
+| `PARTUP_LAYOUT_CONFIG_<type>`  | Layout file of an additional type (empty: type is not built)                       |
+| `PARTUP_PACKAGE_FILES_<type>`  | Files of the package                                                               |
+| `PARTUP_PACKAGE_DEPENDS_<type>`| Recipes to deploy first (default: `PARTUP_PACKAGE_DEPENDS`)                        |
+| `PARTUP_NAME_SUFFIX_<type>`    | Package name suffix (default `.<type>`)                                            |
+
+Every type is staged in its own directory `${PARTUP_BUILD_DIR}-<type>` and has
+its own tasks (`do_copy_source_files_<type>`, `do_layout_config_<type>`,
+`do_image_partup_<type>`), so types never overwrite each other's `layout.yaml`.
+Variable overrides apply as usual, e.g. `PARTUP_LAYOUT_CONFIG_nand:update = ""`
+disables a type for RAUC builds.
+
+Recipes opt in with `inherit image-partup-variants`, which enables the
+automatic selection and the type-based naming. Only partup packages are
+renamed; payloads like `.rootfs.ext4` keep their names.
+
 The layout file is expanded with the BitBake datastore, so `${VAR}` references
 may be used in it.
 

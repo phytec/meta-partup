@@ -14,6 +14,35 @@ PARTUP_LAYOUT_CONFIG ??= "${IMAGE_LINK_NAME}.yaml"
 PARTUP_SEARCH_PATH ?= "${THISDIR}:${@':'.join('%s/files/partup' % p for p in '${BBPATH}'.split(':'))}"
 PARTUP_LAYOUT_CONFIG_FULL_PATH = "${@bb.utils.which(d.getVar('PARTUP_SEARCH_PATH'), d.getVar('PARTUP_LAYOUT_CONFIG'))}"
 
+# Flash types
+# -----------
+# Every partup package targets one flash type. Types are plain names listed in
+# PARTUP_FLASH_TYPES; none of them is known to the code of this class.
+#
+#   PARTUP_FLASH_TYPE_DEFAULT  The type that is always available. It is the
+#                              classic "partup" image type and uses the
+#                              unsuffixed PARTUP_* variables.
+#   PARTUP_FLASH_TYPES         Additional types. A type is built when its name
+#                              is in MACHINE_FEATURES (or when its image type
+#                              "partup-<type>" is requested in IMAGE_FSTYPES)
+#                              and a layout is configured for it.
+#   PARTUP_FLASH_TYPES_AUTO    "1": add the image types of the enabled types to
+#                              IMAGE_FSTYPES automatically.
+#   PARTUP_FLASH_TYPES_NAMING  "1": name each package after its type instead of
+#                              ".rootfs", i.e. <image>-<machine>.<type>.partup.
+#
+# For an additional type <type>, settings are read from the variable name with
+# "_<type>" appended: PARTUP_LAYOUT_CONFIG_<type>, PARTUP_PACKAGE_FILES_<type>,
+# PARTUP_PACKAGE_DEPENDS_<type> (defaults to PARTUP_PACKAGE_DEPENDS) and
+# PARTUP_NAME_SUFFIX_<type> (defaults to ".<type>"). Overrides work as usual,
+# e.g. PARTUP_LAYOUT_CONFIG_<type>:update = "" disables a type for RAUC.
+#
+# Each type is staged in its own directory ${PARTUP_BUILD_DIR}-<type>.
+PARTUP_FLASH_TYPE_DEFAULT ??= "mmc"
+PARTUP_FLASH_TYPES ??= ""
+PARTUP_FLASH_TYPES_AUTO ??= "0"
+PARTUP_FLASH_TYPES_NAMING ??= "0"
+
 USING_PARTUP = "${@bb.utils.contains('IMAGE_FSTYPES', 'partup', True, False, d)}"
 USING_PARTUP[type] = "boolean"
 
@@ -40,12 +69,33 @@ def partup_sha256sum(filename, d):
 
     return h.hexdigest()
 
-python do_copy_source_files() {
+def partup_type_dir(d, t, expand=True):
+    # Unexpanded form keeps TMPDIR/WORKDIR out of task hashes when used in
+    # IMAGE_CMD or PSEUDO_IGNORE_PATHS.
+    return '%s-%s' % (d.getVar('PARTUP_BUILD_DIR', expand), t)
+
+def partup_is_default(d, t):
+    return t == d.getVar('PARTUP_FLASH_TYPE_DEFAULT')
+
+# Image type, variable suffix and task suffix of a flash type
+def partup_fstype(d, t):
+    return 'partup' if partup_is_default(d, t) else 'partup-' + t
+
+def partup_tag(d, t):
+    return '' if partup_is_default(d, t) else '_' + t
+
+def partup_typevar(d, name, t):
+    value = d.getVar(name + partup_tag(d, t))
+    if value is None and name == 'PARTUP_PACKAGE_DEPENDS':
+        value = d.getVar(name)
+    return value or ''
+
+def partup_copy_source_files(d, t):
     import shutil
 
     deploy_dir_image = d.getVar('DEPLOY_DIR_IMAGE')
     imgdeploydir = d.getVar('IMGDEPLOYDIR')
-    build_dir = d.getVar('PARTUP_BUILD_DIR')
+    build_dir = partup_type_dir(d, t)
 
     # We always regenerate files in the build directory, so remove previous ones
     if os.path.exists(build_dir):
@@ -54,7 +104,7 @@ python do_copy_source_files() {
     os.mkdir(build_dir)
 
     # Copy source files from deploy directory to build directory
-    for f in d.getVar('PARTUP_PACKAGE_FILES').split():
+    for f in partup_typevar(d, 'PARTUP_PACKAGE_FILES', t).split():
         deploy_dir_image_f = os.path.join(deploy_dir_image, f)
         imgdeploydir_f = os.path.join(imgdeploydir, f)
         build_dir_f = os.path.join(build_dir, f)
@@ -64,14 +114,22 @@ python do_copy_source_files() {
             shutil.copy(imgdeploydir_f, build_dir_f)
         else:
             bb.fatal('File \'{}\' neither found in DEPLOY_DIR_IMAGE nor IMGDEPLOYDIR'.format(f))
-}
-do_copy_source_files[vardeps] += "PARTUP_PACKAGE_FILES"
 
-python do_layout_config() {
+def partup_layout_config(d, t):
     import re
 
-    config_in = d.getVar('PARTUP_LAYOUT_CONFIG_FULL_PATH')
-    config_out = os.path.join(d.getVar('PARTUP_BUILD_DIR'), 'layout.yaml')
+    name = partup_typevar(d, 'PARTUP_LAYOUT_CONFIG', t)
+    config_in = bb.utils.which(d.getVar('PARTUP_SEARCH_PATH'), name) if name else ''
+    if not config_in:
+        bb.fatal("Layout '%s' of flash type '%s' not found in PARTUP_SEARCH_PATH" % (name, t))
+
+    # Expand the layout for this type, so helpers like partup_sha256sum() look
+    # into the type's staging directory.
+    build_dir = partup_type_dir(d, t)
+    d = d.createCopy()
+    d.setVar('PARTUP_BUILD_DIR', build_dir)
+    d.setVar('PARTUP_PACKAGE_FILES', partup_typevar(d, 'PARTUP_PACKAGE_FILES', t))
+    config_out = os.path.join(build_dir, 'layout.yaml')
 
     sections = d.getVar('PARTUP_SECTIONS').split()
     arrays = d.getVar('PARTUP_ARRAYS').split()
@@ -81,7 +139,6 @@ python do_layout_config() {
         content = d.expand(f.read())
         for s in sections:
             d.setVarFlag('PARTUP_SECTION_' + s, 'type', 'boolean')
-            d.appendVarFlag('do_layout_config', 'vardeps', ' PARTUP_SECTION_' + s)
             if oe.data.typed_value('PARTUP_SECTION_' + s, d):
                 exp = r'#\s?(BEGIN|END)_{0}(\n|$)'.format(s.upper())
                 content = re.sub(exp, r'', content, flags=reflags)
@@ -99,53 +156,120 @@ python do_layout_config() {
 
     with open(config_out, 'w') as f:
         f.write(re.sub(r'[\t ]+\n', r'\n', content, flags=reflags))
-}
-PARTUP_LAYOUT_CONFIG_CHECKSUM = "${@'${PARTUP_LAYOUT_CONFIG_FULL_PATH}:%s' % os.path.exists('${PARTUP_LAYOUT_CONFIG_FULL_PATH}') if oe.data.typed_value('USING_PARTUP', d) else ''}"
-do_layout_config[file-checksums] += "${PARTUP_LAYOUT_CONFIG_CHECKSUM}"
-do_layout_config[vardeps] += " \
-    PARTUP_LAYOUT_CONFIG \
-    PARTUP_SECTIONS \
-    PARTUP_ARRAYS \
-"
 
-DEPENDS += "partup-native"
-
-IMAGE_CMD:partup() {
-    partup \
-        package \
-        ${IMGDEPLOYDIR}/${IMAGE_NAME}${PARTUP_PACKAGE_SUFFIX} \
-        -C ${PARTUP_BUILD_DIR} \
-        ${PARTUP_PACKAGE_FILES} layout.yaml
-}
-do_image_partup[depends] += "partup-native:do_populate_sysroot"
-# Make sure build artifacts are deployed
-do_image_partup[recrdeptask] += "do_deploy"
-do_image_partup[deptask] += "do_image_complete"
-
-def image_typedeps(d):
+def partup_typedeps(d, files):
     fstypes = []
     for t in d.getVar('IMAGE_TYPES').split():
-        for p in d.getVar('PARTUP_PACKAGE_FILES').split():
+        for p in files.split():
             if p.endswith(t):
                 fstypes.append(t)
     return ' '.join(fstypes)
 
-IMAGE_TYPEDEP:partup = "${@image_typedeps(d)}"
+def partup_define_python_task(d, name, body):
+    d.setVar(name, body)
+    d.setVarFlag(name, 'python', '1')
+    d.setVarFlag(name, 'func', '1')
+    d.setVarFlag(name, 'filename', 'image-types-partup.bbclass')
+    d.setVarFlag(name, 'lineno', '1')
 
-python() {
-    if oe.data.typed_value('USING_PARTUP', d):
-        task_deps = ['do_image_' + f.split('.')[0] for f in image_typedeps(d).split(' ')]
+# Register image types, tasks and directories for all requested flash types.
+# This must run before image.bbclass evaluates IMAGE_FSTYPES, hence the event.
+def partup_setup_flash_types(d):
+    default = d.getVar('PARTUP_FLASH_TYPE_DEFAULT')
+    machine_features = (d.getVar('MACHINE_FEATURES') or '').split()
+    fstypes = (d.getVar('IMAGE_FSTYPES') or '').split()
+    auto = d.getVar("PARTUP_FLASH_TYPES_AUTO") == "1"
+    naming = d.getVar('PARTUP_FLASH_TYPES_NAMING') == '1'
 
-        # Add deploy task dependencies for do_copy_source_files
-        package_deps = []
-        for dep in d.getVar('PARTUP_PACKAGE_DEPENDS').split():
-            if ':' in dep:
-                package_deps.append(dep)
-            else:
-                package_deps.append(dep + ':do_deploy')
-        d.appendVarFlag('do_copy_source_files', 'depends', ' '.join(package_deps))
+    types = [default]
+    for t in d.getVar('PARTUP_FLASH_TYPES').split():
+        if t not in types:
+            types.append(t)
 
-        bb.build.addtask('do_copy_source_files', 'do_layout_config', ' '.join(task_deps), d)
-        bb.build.addtask('do_layout_config', 'do_image_partup', 'do_image', d)
-        bb.build.addtask('do_image_partup', 'do_image_complete', None, d)
+    active = []
+    for t in types:
+        fs = partup_fstype(d, t)
+        if fs in fstypes:
+            active.append(t)
+        elif not partup_is_default(d, t) and auto and t in machine_features \
+                and partup_typevar(d, 'PARTUP_LAYOUT_CONFIG', t):
+            d.appendVar('IMAGE_FSTYPES', ' ' + fs)
+            active.append(t)
+
+    for t in active:
+        fs = partup_fstype(d, t)
+        tag = partup_tag(d, t)
+        files = partup_typevar(d, 'PARTUP_PACKAGE_FILES', t)
+        copy_task = 'do_copy_source_files' + tag
+        layout_task = 'do_layout_config' + tag
+        image_task = 'do_image_' + fs.replace('-', '_')
+
+        d.appendVar('PSEUDO_IGNORE_PATHS', ',' + partup_type_dir(d, t, False))
+
+        # Packaging; ${IMAGE_NAME} is resolved when the task runs
+        d.setVar('IMAGE_CMD:' + fs, "partup_package '%s' '${PARTUP_PACKAGE_SUFFIX}' ${PARTUP_PACKAGE_FILES%s}" % (partup_type_dir(d, t, False), tag))
+        d.setVar('IMAGE_TYPEDEP:' + fs, partup_typedeps(d, files))
+        d.setVarFlag(image_task, 'depends', 'partup-native:do_populate_sysroot')
+        d.setVarFlag(image_task, 'recrdeptask', 'do_deploy')
+        d.setVarFlag(image_task, 'deptask', 'do_image_complete')
+
+        # Staging and layout
+        partup_define_python_task(d, copy_task, "    partup_copy_source_files(d, '%s')\n" % t)
+        partup_define_python_task(d, layout_task, "    partup_layout_config(d, '%s')\n" % t)
+        d.appendVarFlag(copy_task, 'vardeps', ' PARTUP_PACKAGE_FILES' + tag)
+        deps = []
+        for dep in partup_typevar(d, 'PARTUP_PACKAGE_DEPENDS', t).split():
+            deps.append(dep if ':' in dep else dep + ':do_deploy')
+        d.appendVarFlag(copy_task, 'depends', ' '.join(deps))
+
+        layout = partup_typevar(d, 'PARTUP_LAYOUT_CONFIG', t)
+        layout_path = bb.utils.which(d.getVar('PARTUP_SEARCH_PATH'), layout) if layout else ''
+        if layout_path:
+            d.setVarFlag(layout_task, 'file-checksums', '%s:%s' % (layout_path, os.path.exists(layout_path)))
+        d.appendVarFlag(layout_task, 'vardeps', ' PARTUP_LAYOUT_CONFIG%s PARTUP_SECTIONS PARTUP_ARRAYS' % tag)
+        for sec in (d.getVar('PARTUP_SECTIONS') or '').split():
+            d.appendVarFlag(layout_task, 'vardeps', ' PARTUP_SECTION_' + sec)
+        for arr in (d.getVar('PARTUP_ARRAYS') or '').split():
+            d.appendVarFlag(layout_task, 'vardeps', ' PARTUP_ARRAY_' + arr)
+        if tag:
+            d.appendVarFlag(layout_task, 'vardeps', ' ' + (d.getVarFlag('do_layout_config', 'vardeps') or ''))
+
+        typedeps = ['do_image_' + f.split('.')[0].replace('-', '_') for f in partup_typedeps(d, files).split()]
+        bb.build.addtask(copy_task, layout_task, ' '.join(typedeps), d)
+        bb.build.addtask(layout_task, image_task, 'do_image', d)
+        bb.build.addtask(image_task, 'do_image_complete', None, d)
+
+        # Only this package is named after its flash type; the payloads
+        # (.rootfs.ext4, .rootfs.ubifs, ...) keep their names.
+        if naming:
+            suffix = d.getVar('PARTUP_NAME_SUFFIX' + tag) or '.' + t
+            override = 'IMAGE_NAME_SUFFIX:task-image-' + fs
+            d.setVar(override, suffix)
+            d.appendVarFlag(image_task, 'vardeps', ' ' + override)
+
+DEPENDS += "partup-native"
+
+# Shell helper shared by all flash types.
+#   $1: directory containing the staged files and layout.yaml
+#   $2: package suffix, appended to IMAGE_NAME
+#   $3...: files to include (layout.yaml is added automatically)
+# IMAGE_NAME is only resolved when the task runs, so task-local overrides of
+# IMAGE_NAME_SUFFIX also apply to the package, not just to OE-Core's symlink
+# and output manifest.
+partup_package() {
+    local build_dir="$1"
+    local suffix="$2"
+    shift 2
+
+    partup \
+        package \
+        "${IMGDEPLOYDIR}/${IMAGE_NAME}${suffix}" \
+        -C "${build_dir}" \
+        "$@" layout.yaml
+}
+
+addhandler partup_flash_types_handler
+partup_flash_types_handler[eventmask] = "bb.event.RecipePreFinalise"
+python partup_flash_types_handler() {
+    partup_setup_flash_types(d)
 }
