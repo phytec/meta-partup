@@ -43,11 +43,7 @@ PARTUP_FLASH_TYPES ??= ""
 PARTUP_FLASH_TYPES_AUTO ??= "0"
 PARTUP_FLASH_TYPES_NAMING ??= "0"
 
-USING_PARTUP = "${@bb.utils.contains('IMAGE_FSTYPES', 'partup', True, False, d)}"
-USING_PARTUP[type] = "boolean"
-
 PARTUP_BUILD_DIR = "${WORKDIR}/build-partup"
-PSEUDO_IGNORE_PATHS .= ",${WORKDIR}/build-partup"
 
 PARTUP_SECTIONS ??= ""
 PARTUP_ARRAYS ??= ""
@@ -70,12 +66,16 @@ def partup_sha256sum(filename, d):
     return h.hexdigest()
 
 def partup_type_dir(d, t, expand=True):
-    # Unexpanded form keeps TMPDIR/WORKDIR out of task hashes when used in
-    # IMAGE_CMD or PSEUDO_IGNORE_PATHS.
+    # The unexpanded form keeps TMPDIR/WORKDIR out of task hashes when it is
+    # used in IMAGE_CMD, where image.bbclass expands the command with TMPDIR
+    # removed so that it is resolved when the task runs.
     return '%s-%s' % (d.getVar('PARTUP_BUILD_DIR', expand), t)
 
+def partup_default_type(d):
+    return d.getVar('PARTUP_FLASH_TYPE_DEFAULT') or 'mmc'
+
 def partup_is_default(d, t):
-    return t == d.getVar('PARTUP_FLASH_TYPE_DEFAULT')
+    return t == partup_default_type(d)
 
 # Image type, variable suffix and task suffix of a flash type
 def partup_fstype(d, t):
@@ -157,12 +157,18 @@ def partup_layout_config(d, t):
     with open(config_out, 'w') as f:
         f.write(re.sub(r'[\t ]+\n', r'\n', content, flags=reflags))
 
+# Image types the package payloads depend on, e.g. ext4 or ubifs. IMAGE_TYPES
+# is set by image_types.bbclass; it is empty for recipes that honour
+# IMAGE_CLASSES without inheriting image.bbclass (see the handler guard).
 def partup_typedeps(d, files):
     fstypes = []
-    for t in d.getVar('IMAGE_TYPES').split():
+    for t in (d.getVar('IMAGE_TYPES') or '').split():
+        if t.startswith('partup'):
+            continue
         for p in files.split():
-            if p.endswith(t):
+            if p.endswith(t) and t not in fstypes:
                 fstypes.append(t)
+                break
     return ' '.join(fstypes)
 
 def partup_define_python_task(d, name, body):
@@ -175,16 +181,28 @@ def partup_define_python_task(d, name, body):
 # Register image types, tasks and directories for all requested flash types.
 # This must run before image.bbclass evaluates IMAGE_FSTYPES, hence the event.
 def partup_setup_flash_types(d):
-    default = d.getVar('PARTUP_FLASH_TYPE_DEFAULT')
+    # IMAGE_CLASSES is honoured by classes other than image.bbclass, e.g.
+    # baremetal-image. Those have neither IMAGE_TYPES nor the do_image_<type>
+    # task generation this class builds on, so they are not partup recipes.
+    if not bb.data.inherits_class('image', d):
+        return
+
+    default = partup_default_type(d)
     machine_features = (d.getVar('MACHINE_FEATURES') or '').split()
     fstypes = (d.getVar('IMAGE_FSTYPES') or '').split()
-    auto = d.getVar("PARTUP_FLASH_TYPES_AUTO") == "1"
+    auto = d.getVar('PARTUP_FLASH_TYPES_AUTO') == '1'
     naming = d.getVar('PARTUP_FLASH_TYPES_NAMING') == '1'
 
     types = [default]
     for t in d.getVar('PARTUP_FLASH_TYPES').split():
         if t not in types:
             types.append(t)
+    # Requesting the image type of a flash type enables it on its own
+    for fs in fstypes:
+        if fs.startswith('partup-'):
+            t = fs[len('partup-'):]
+            if t not in types:
+                types.append(t)
 
     active = []
     for t in types:
@@ -195,23 +213,30 @@ def partup_setup_flash_types(d):
                 and partup_typevar(d, 'PARTUP_LAYOUT_CONFIG', t):
             d.appendVar('IMAGE_FSTYPES', ' ' + fs)
             active.append(t)
+        elif not partup_is_default(d, t):
+            bb.note("partup: flash type '%s' is not built: image type '%s' is "
+                    "not in IMAGE_FSTYPES and the type is not enabled by "
+                    "MACHINE_FEATURES and PARTUP_LAYOUT_CONFIG_%s" % (t, fs, t))
 
     for t in active:
         fs = partup_fstype(d, t)
         tag = partup_tag(d, t)
         files = partup_typevar(d, 'PARTUP_PACKAGE_FILES', t)
+        if not files:
+            bb.fatal("partup: flash type '%s' is built but PARTUP_PACKAGE_FILES%s "
+                     "is empty, the package would contain layout.yaml only" % (t, tag))
         copy_task = 'do_copy_source_files' + tag
         layout_task = 'do_layout_config' + tag
         image_task = 'do_image_' + fs.replace('-', '_')
 
-        d.appendVar('PSEUDO_IGNORE_PATHS', ',' + partup_type_dir(d, t, False))
-
         # Packaging; ${IMAGE_NAME} is resolved when the task runs
+        typedeps = partup_typedeps(d, files)
+
         d.setVar('IMAGE_CMD:' + fs, "partup_package '%s' '${PARTUP_PACKAGE_SUFFIX}' ${PARTUP_PACKAGE_FILES%s}" % (partup_type_dir(d, t, False), tag))
-        d.setVar('IMAGE_TYPEDEP:' + fs, partup_typedeps(d, files))
-        d.setVarFlag(image_task, 'depends', 'partup-native:do_populate_sysroot')
-        d.setVarFlag(image_task, 'recrdeptask', 'do_deploy')
-        d.setVarFlag(image_task, 'deptask', 'do_image_complete')
+        d.setVar('IMAGE_TYPEDEP:' + fs, typedeps)
+        d.appendVarFlag(image_task, 'depends', ' partup-native:do_populate_sysroot')
+        d.appendVarFlag(image_task, 'recrdeptask', ' do_deploy')
+        d.appendVarFlag(image_task, 'deptask', ' do_image_complete')
 
         # Staging and layout
         partup_define_python_task(d, copy_task, "    partup_copy_source_files(d, '%s')\n" % t)
@@ -231,11 +256,9 @@ def partup_setup_flash_types(d):
             d.appendVarFlag(layout_task, 'vardeps', ' PARTUP_SECTION_' + sec)
         for arr in (d.getVar('PARTUP_ARRAYS') or '').split():
             d.appendVarFlag(layout_task, 'vardeps', ' PARTUP_ARRAY_' + arr)
-        if tag:
-            d.appendVarFlag(layout_task, 'vardeps', ' ' + (d.getVarFlag('do_layout_config', 'vardeps') or ''))
 
-        typedeps = ['do_image_' + f.split('.')[0].replace('-', '_') for f in partup_typedeps(d, files).split()]
-        bb.build.addtask(copy_task, layout_task, ' '.join(typedeps), d)
+        after = ' '.join('do_image_' + f.split('.')[0].replace('-', '_') for f in typedeps.split())
+        bb.build.addtask(copy_task, layout_task, after, d)
         bb.build.addtask(layout_task, image_task, 'do_image', d)
         bb.build.addtask(image_task, 'do_image_complete', None, d)
 

@@ -12,6 +12,11 @@ IMAGE_CLASSES += "image-types-partup"
 IMAGE_FSTYPES += "partup"
 ```
 
+The class builds on the image type machinery of `image.bbclass`, so it applies
+to recipes inheriting `image`. Classes that honour `IMAGE_CLASSES` without
+inheriting `image.bbclass` (e.g. `baremetal-image`) are skipped and produce no
+partup package.
+
 ## Class variables
 
 | Variable                 | Description                                                                                          |
@@ -30,7 +35,8 @@ A `.partup` package targets one flash type. Flash types are plain names, no
 type is known to the class code. `PARTUP_FLASH_TYPE_DEFAULT` (default `mmc`)
 is the type of the classic `partup` image type and is always available. Further
 types are listed in `PARTUP_FLASH_TYPES` and use the image type
-`partup-<type>`.
+`partup-<type>`. Requesting that image type directly also enables the type, so
+`IMAGE_FSTYPES += "partup-nand"` works without `PARTUP_FLASH_TYPES`.
 
 | Variable                       | Description                                                                        |
 |--------------------------------|------------------------------------------------------------------------------------|
@@ -52,6 +58,9 @@ disables a type for RAUC builds.
 Recipes opt in with `inherit image-partup-variants`, which enables the
 automatic selection and the type-based naming. Only partup packages are
 renamed; payloads like `.rootfs.ext4` keep their names.
+
+Packages get no `${IMAGE_LINK_NAME}` symlink in the deploy directory; OE-Core
+names symlinks after the image type, which does not match the package file.
 
 The layout file is expanded with the BitBake datastore, so `${VAR}` references
 may be used in it.
