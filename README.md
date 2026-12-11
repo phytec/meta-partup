@@ -78,8 +78,11 @@ Recipes opt in with `inherit image-partup-variants`, which enables the
 automatic selection and the type-based naming. Only partup packages are
 renamed; payloads like `.rootfs.ext4` keep their names.
 
-Packages get no `${IMAGE_LINK_NAME}` symlink in the deploy directory; OE-Core
-names symlinks after the image type, which does not match the package file.
+Every package also gets the unversioned `${IMAGE_LINK_NAME}` symlink and an
+output manifest entry that OE-Core creates for image types. OE-Core names those
+after the image type, which for an additional flash type (`partup-nand`) does
+not match the package file (`.partup`), so the class declares the package
+suffix as an extra subimage of the task.
 
 The layout file is expanded with the BitBake datastore, so `${VAR}` references
 may be used in it.

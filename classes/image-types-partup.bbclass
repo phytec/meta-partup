@@ -260,6 +260,23 @@ def partup_setup_flash_types(d):
         d.appendVarFlag(image_task, 'recrdeptask', ' do_deploy')
         d.appendVarFlag(image_task, 'deptask', ' do_image_complete')
 
+        # OE-Core names the unversioned symlink and the output manifest entry
+        # ${IMAGE_LINK_NAME}.<subimage>, taking <subimage> from the task's
+        # subimages flag, which it fills with the image type. The package is
+        # named after PARTUP_PACKAGE_SUFFIX instead, so for an additional flash
+        # type (image type partup-nand, file .partup) nothing matches and
+        # create_symlinks() skips it. Declare the subimage of the file we
+        # actually write; the image type stays a subimage that no file matches,
+        # which create_symlinks() and the output manifest both ignore.
+        #
+        # Only with type-based naming, because the link name is
+        # ${IMAGE_BASENAME}${IMAGE_MACHINE_SUFFIX}${IMAGE_NAME_SUFFIX}: without
+        # the per-task IMAGE_NAME_SUFFIX below, every flash type would claim the
+        # same ${IMAGE_LINK_NAME}.partup and overwrite each other's symlink.
+        subimage = (d.getVar('PARTUP_PACKAGE_SUFFIX') or '').lstrip('.')
+        if naming and subimage and subimage != fs:
+            d.appendVarFlag(image_task, 'subimages', ' ' + subimage)
+
         # Staging and layout
         partup_define_python_task(d, copy_task, "    partup_copy_source_files(d, '%s')\n" % t)
         partup_define_python_task(d, layout_task, "    partup_layout_config(d, '%s')\n" % t)
