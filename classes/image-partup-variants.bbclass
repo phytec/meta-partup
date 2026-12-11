@@ -5,17 +5,16 @@
 #
 #   inherit image-partup-variants
 #
-# The flash types are names, not code (see image-types-partup.bbclass):
-#   - PARTUP_FLASH_TYPE_DEFAULT is always built as the classic "partup" type
-#   - every other name in PARTUP_FLASH_TYPES is built when it is listed in
-#     MACHINE_FEATURES and the BSP configured a layout for it
-#     (PARTUP_LAYOUT_CONFIG_<type>)
-# and each package is named after its type: <image>-<machine>.<type>.partup.
-# The list of types is BSP policy (PARTUP_FLASH_TYPES, PARTUP_LAYOUT_CONFIG_<type>
-# in the machine configuration); this class only switches the mechanism on.
-# Payloads such as .rootfs.ext4 or .rootfs.ubifs keep their names.
+# This is a shortcut for IMAGE_CLASSES += "image-types-partup"; the class now
+# behaves the same either way. The flash types are names, not code (see
+# image-types-partup.bbclass): the first name in PARTUP_FLASH_TYPES is built as
+# the "partup" image type, every other name is built when it is listed in
+# MACHINE_FEATURES and the BSP configured a layout for it
+# (PARTUP_LAYOUT_CONFIG_<type>). Each package is named after its type,
+# <image>-<machine>.<type>.partup, and payloads such as .rootfs.ext4 or
+# .rootfs.ubifs keep their names.
+#
+# The list of types is BSP policy: PARTUP_FLASH_TYPES and
+# PARTUP_LAYOUT_CONFIG_<type> in the machine configuration.
 
 IMAGE_CLASSES += "image-types-partup"
-
-PARTUP_FLASH_TYPES_AUTO = "1"
-PARTUP_FLASH_TYPES_NAMING = "1"

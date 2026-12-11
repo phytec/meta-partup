@@ -28,31 +28,23 @@ PARTUP_LAYOUT_CONFIG_FULL_PATH = "${@bb.utils.which(d.getVar('PARTUP_SEARCH_PATH
 # Flash types
 # -----------
 # Every partup package targets one flash type. Types are plain names listed in
-# PARTUP_FLASH_TYPES; none of them is known to the code of this class.
+# PARTUP_FLASH_TYPES, the only variable that selects them; none of them is
+# known to the code of this class. The first name is the default type: it uses
+# the image type "partup" and the unsuffixed PARTUP_* variables. Every other
+# type <type> uses the image type "partup-<type>" and reads its settings from
+# the variable name with "_<type>" appended: PARTUP_LAYOUT_CONFIG_<type>,
+# PARTUP_PACKAGE_FILES_<type>, PARTUP_PACKAGE_DEPENDS_<type> (defaults to
+# PARTUP_PACKAGE_DEPENDS) and PARTUP_NAME_SUFFIX_<type> (defaults to ".<type>").
 #
-#   PARTUP_FLASH_TYPE_DEFAULT  The type that is always available. It is the
-#                              classic "partup" image type and uses the
-#                              unsuffixed PARTUP_* variables.
-#   PARTUP_FLASH_TYPES         Additional types. A type is built when its name
-#                              is in MACHINE_FEATURES (or when its image type
-#                              "partup-<type>" is requested in IMAGE_FSTYPES)
-#                              and a layout is configured for it.
-#   PARTUP_FLASH_TYPES_AUTO    "1": add the image types of the enabled types to
-#                              IMAGE_FSTYPES automatically.
-#   PARTUP_FLASH_TYPES_NAMING  "1": name each package after its type instead of
-#                              ".rootfs", i.e. <image>-<machine>.<type>.partup.
+# A type is built when its image type is in IMAGE_FSTYPES, which covers
+# requesting "partup-<type>" directly, or when the type is listed in
+# MACHINE_FEATURES and a layout is configured for it, in which case its image
+# type is added to IMAGE_FSTYPES. Overrides work as usual, e.g.
+# PARTUP_LAYOUT_CONFIG_<type>:update = "" disables a type for RAUC.
 #
-# For an additional type <type>, settings are read from the variable name with
-# "_<type>" appended: PARTUP_LAYOUT_CONFIG_<type>, PARTUP_PACKAGE_FILES_<type>,
-# PARTUP_PACKAGE_DEPENDS_<type> (defaults to PARTUP_PACKAGE_DEPENDS) and
-# PARTUP_NAME_SUFFIX_<type> (defaults to ".<type>"). Overrides work as usual,
-# e.g. PARTUP_LAYOUT_CONFIG_<type>:update = "" disables a type for RAUC.
-#
-# Each type is staged in its own directory ${PARTUP_BUILD_DIR}-<type>.
-PARTUP_FLASH_TYPE_DEFAULT ??= "mmc"
+# Each package is named after its type, <image>-<machine>.<type>.partup, and is
+# staged in its own directory ${PARTUP_BUILD_DIR}-<type>.
 PARTUP_FLASH_TYPES ??= ""
-PARTUP_FLASH_TYPES_AUTO ??= "0"
-PARTUP_FLASH_TYPES_NAMING ??= "0"
 
 # IMAGE_TYPES is the documentation-only list of image types a build can request.
 # oe-core never reads it back, and neither does this class; we only add our own
@@ -89,7 +81,10 @@ def partup_type_dir(d, t, expand=True):
     return '%s-%s' % (d.getVar('PARTUP_BUILD_DIR', expand), t)
 
 def partup_default_type(d):
-    return d.getVar('PARTUP_FLASH_TYPE_DEFAULT') or 'mmc'
+    # The first flash type is the default one: image type "partup" and the
+    # unsuffixed PARTUP_* variables. Without flash types there is no default.
+    types = (d.getVar('PARTUP_FLASH_TYPES') or '').split()
+    return types[0] if types else ''
 
 def partup_is_default(d, t):
     return t == partup_default_type(d)
@@ -194,33 +189,34 @@ def partup_setup_flash_types(d):
     if not bb.data.inherits_class('image', d):
         return
 
-    default = partup_default_type(d)
     machine_features = (d.getVar('MACHINE_FEATURES') or '').split()
     fstypes = (d.getVar('IMAGE_FSTYPES') or '').split()
-    auto = d.getVar('PARTUP_FLASH_TYPES_AUTO') == '1'
-    naming = d.getVar('PARTUP_FLASH_TYPES_NAMING') == '1'
 
-    types = [default]
-    for t in d.getVar('PARTUP_FLASH_TYPES').split():
-        if t not in types:
-            types.append(t)
+    types = (d.getVar('PARTUP_FLASH_TYPES') or '').split()
     # Requesting the image type of a flash type enables it on its own
     for fs in fstypes:
         if fs.startswith('partup-'):
             t = fs[len('partup-'):]
             if t not in types:
                 types.append(t)
+    if not types:
+        if 'partup' in fstypes:
+            bb.fatal("partup: IMAGE_FSTYPES requests the 'partup' image type but "
+                     "PARTUP_FLASH_TYPES is empty; name the flash type of this "
+                     "package in PARTUP_FLASH_TYPES")
+        return
+    default = partup_default_type(d)
 
     active = []
     for t in types:
         fs = partup_fstype(d, t)
         if fs in fstypes:
             active.append(t)
-        elif not partup_is_default(d, t) and auto and t in machine_features \
+        elif t != default and t in machine_features \
                 and partup_typevar(d, 'PARTUP_LAYOUT_CONFIG', t):
             d.appendVar('IMAGE_FSTYPES', ' ' + fs)
             active.append(t)
-        elif not partup_is_default(d, t):
+        elif t != default:
             bb.note("partup: flash type '%s' is not built: image type '%s' is "
                     "not in IMAGE_FSTYPES and the type is not enabled by "
                     "MACHINE_FEATURES and PARTUP_LAYOUT_CONFIG_%s" % (t, fs, t))
@@ -269,12 +265,11 @@ def partup_setup_flash_types(d):
         # actually write; the image type stays a subimage that no file matches,
         # which create_symlinks() and the output manifest both ignore.
         #
-        # Only with type-based naming, because the link name is
-        # ${IMAGE_BASENAME}${IMAGE_MACHINE_SUFFIX}${IMAGE_NAME_SUFFIX}: without
-        # the per-task IMAGE_NAME_SUFFIX below, every flash type would claim the
-        # same ${IMAGE_LINK_NAME}.partup and overwrite each other's symlink.
+        # The link name is ${IMAGE_BASENAME}${IMAGE_MACHINE_SUFFIX}
+        # ${IMAGE_NAME_SUFFIX}; the per-task IMAGE_NAME_SUFFIX below keeps the
+        # types from claiming the same link.
         subimage = (d.getVar('PARTUP_PACKAGE_SUFFIX') or '').lstrip('.')
-        if naming and subimage and subimage != fs:
+        if subimage and subimage != fs:
             d.appendVarFlag(image_task, 'subimages', ' ' + subimage)
 
         # Staging and layout
@@ -304,11 +299,10 @@ def partup_setup_flash_types(d):
 
         # Only this package is named after its flash type; the payloads
         # (.rootfs.ext4, .rootfs.ubifs, ...) keep their names.
-        if naming:
-            suffix = d.getVar('PARTUP_NAME_SUFFIX' + tag) or '.' + t
-            override = 'IMAGE_NAME_SUFFIX:task-image-' + fs
-            d.setVar(override, suffix)
-            d.appendVarFlag(image_task, 'vardeps', ' ' + override)
+        suffix = d.getVar('PARTUP_NAME_SUFFIX' + tag) or '.' + t
+        override = 'IMAGE_NAME_SUFFIX:task-image-' + fs
+        d.setVar(override, suffix)
+        d.appendVarFlag(image_task, 'vardeps', ' ' + override)
 
 DEPENDS += "partup-native"
 

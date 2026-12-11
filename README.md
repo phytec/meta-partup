@@ -10,6 +10,7 @@ Add the layer to `bblayers.conf`, then in your machine or image configuration:
 ```
 IMAGE_CLASSES += "image-types-partup"
 IMAGE_FSTYPES += "partup"
+PARTUP_FLASH_TYPES = "mmc"
 ```
 
 The class builds on the image type machinery of `image.bbclass`, so it applies
@@ -33,18 +34,15 @@ partup package.
 ## Flash types
 
 A `.partup` package targets one flash type. Flash types are plain names, no
-type is known to the class code. `PARTUP_FLASH_TYPE_DEFAULT` (default `mmc`)
-is the type of the classic `partup` image type and is always available. Further
-types are listed in `PARTUP_FLASH_TYPES` and use the image type
-`partup-<type>`. Requesting that image type directly also enables the type, so
+type is known to the class code, and `PARTUP_FLASH_TYPES` is the only variable
+that lists them. The first name is the default type: it uses the `partup` image
+type and the unsuffixed `PARTUP_*` variables. The other types use the image type
+`partup-<type>`; requesting that image type directly also enables the type, so
 `IMAGE_FSTYPES += "partup-nand"` works without `PARTUP_FLASH_TYPES`.
 
 | Variable                       | Description                                                                        |
 |--------------------------------|------------------------------------------------------------------------------------|
-| `PARTUP_FLASH_TYPE_DEFAULT`    | Type of the `partup` image type (default `mmc`)                                    |
-| `PARTUP_FLASH_TYPES`           | Additional flash type names                                                        |
-| `PARTUP_FLASH_TYPES_AUTO`      | `1`: add `partup-<type>` to `IMAGE_FSTYPES` for types in `MACHINE_FEATURES`        |
-| `PARTUP_FLASH_TYPES_NAMING`    | `1`: name packages `<image>.<type>.partup` instead of `<image>.rootfs.partup`      |
+| `PARTUP_FLASH_TYPES`           | Flash type names; the first one is the default type                                |
 | `PARTUP_LAYOUT_CONFIG_<type>`  | Layout file of an additional type (empty: type is not built)                       |
 | `PARTUP_PACKAGE_FILES_<type>`  | Files of the package                                                               |
 | `PARTUP_PACKAGE_DEPENDS_<type>`| Recipes to deploy first (default: `PARTUP_PACKAGE_DEPENDS`)                        |
@@ -54,8 +52,10 @@ types are listed in `PARTUP_FLASH_TYPES` and use the image type
 Every type is staged in its own directory `${PARTUP_BUILD_DIR}-<type>` and has
 its own tasks (`do_copy_source_files_<type>`, `do_layout_config_<type>`,
 `do_image_partup_<type>`), so types never overwrite each other's `layout.yaml`.
-Variable overrides apply as usual, e.g. `PARTUP_LAYOUT_CONFIG_nand:update = ""`
-disables a type for RAUC builds.
+A type other than the first is built when it is listed in `MACHINE_FEATURES`
+and `PARTUP_LAYOUT_CONFIG_<type>` is set, which adds its image type to
+`IMAGE_FSTYPES`. Variable overrides apply as usual, e.g.
+`PARTUP_LAYOUT_CONFIG_nand:update = ""` disables a type for RAUC builds.
 
 ### Payload image types
 
@@ -74,9 +74,9 @@ other recipes, sets the variable to `""` explicitly.
 The class adds its image types to `IMAGE_TYPES`, which is a documentation-only
 list of requestable types that nothing reads back.
 
-Recipes opt in with `inherit image-partup-variants`, which enables the
-automatic selection and the type-based naming. Only partup packages are
-renamed; payloads like `.rootfs.ext4` keep their names.
+Every package is named after its flash type, `<image>-<machine>.<type>.partup`;
+only partup packages are renamed, payloads like `.rootfs.ext4` keep their
+names.
 
 Every package also gets the unversioned `${IMAGE_LINK_NAME}` symlink and an
 output manifest entry that OE-Core creates for image types. OE-Core names those
