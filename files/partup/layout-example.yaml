@@ -1,5 +1,6 @@
-# Example partup layout. Set PARTUP_LAYOUT_CONFIG = "layout-example.yaml" and
-# PARTUP_PACKAGE_FILES = "<bootloader> ${IMAGE_LINK_NAME}.ext4" in your config.
+# Example partup layout. Set PARTUP_LAYOUT_CONFIG = "layout-example.yaml",
+# PARTUP_PACKAGE_FILES = "<bootloader> ${IMAGE_LINK_NAME}.ext4" and
+# PARTUP_IMAGE_TYPEDEP = "ext4" in your config.
 api-version: 1
 disklabel: msdos
 

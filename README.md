@@ -23,6 +23,7 @@ partup package.
 |--------------------------|------------------------------------------------------------------------------------------------------|
 | `PARTUP_PACKAGE_FILES`   | Files (from `DEPLOY_DIR_IMAGE` or `IMGDEPLOYDIR`) included in the package                            |
 | `PARTUP_PACKAGE_DEPENDS` | Recipes whose `do_deploy` (or `recipe:task`) must run before packaging                               |
+| `PARTUP_IMAGE_TYPEDEP`   | Image types of the recipe whose artifacts are packaged, e.g. `ext4`; must be set, see below          |
 | `PARTUP_PACKAGE_SUFFIX`  | Package file suffix (default `.partup`)                                                              |
 | `PARTUP_LAYOUT_CONFIG`   | Layout YAML file name (default `${IMAGE_LINK_NAME}.yaml`)                                            |
 | `PARTUP_SEARCH_PATH`     | Search path for the layout file (default: recipe dir and `files/partup` in each `BBPATH` entry)      |
@@ -47,6 +48,7 @@ types are listed in `PARTUP_FLASH_TYPES` and use the image type
 | `PARTUP_LAYOUT_CONFIG_<type>`  | Layout file of an additional type (empty: type is not built)                       |
 | `PARTUP_PACKAGE_FILES_<type>`  | Files of the package                                                               |
 | `PARTUP_PACKAGE_DEPENDS_<type>`| Recipes to deploy first (default: `PARTUP_PACKAGE_DEPENDS`)                        |
+| `PARTUP_IMAGE_TYPEDEP_<type>`  | Image types of the package payloads (must be set, no fallback to the unsuffixed name) |
 | `PARTUP_NAME_SUFFIX_<type>`    | Package name suffix (default `.<type>`)                                            |
 
 Every type is staged in its own directory `${PARTUP_BUILD_DIR}-<type>` and has
@@ -54,6 +56,23 @@ its own tasks (`do_copy_source_files_<type>`, `do_layout_config_<type>`,
 `do_image_partup_<type>`), so types never overwrite each other's `layout.yaml`.
 Variable overrides apply as usual, e.g. `PARTUP_LAYOUT_CONFIG_nand:update = ""`
 disables a type for RAUC builds.
+
+### Payload image types
+
+A package contains artifacts that this image recipe produces itself, such as
+`${IMAGE_LINK_NAME}.ext4`. `PARTUP_IMAGE_TYPEDEP` (and
+`PARTUP_IMAGE_TYPEDEP_<type>`) list the image types of those artifacts and must
+be set for every built type; leaving them unset is a parse error. The value is
+passed to OE-Core's `IMAGE_TYPEDEP:<image type>`, which makes `image.bbclass`
+build these types, even when they are not in `IMAGE_FSTYPES`, and run their
+`do_image_<type>` tasks before the package is created. Files deployed by other
+recipes are not listed here; they are ordered with `PARTUP_PACKAGE_DEPENDS`.
+
+A package that contains no artifact of its own recipe, only files deployed by
+other recipes, sets the variable to `""` explicitly.
+
+The class adds its image types to `IMAGE_TYPES`, which is a documentation-only
+list of requestable types that nothing reads back.
 
 Recipes opt in with `inherit image-partup-variants`, which enables the
 automatic selection and the type-based naming. Only partup packages are

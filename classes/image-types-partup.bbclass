@@ -10,6 +10,17 @@ PARTUP_PACKAGE_SUFFIX ?= ".partup"
 PARTUP_PACKAGE_FILES ??= ""
 PARTUP_PACKAGE_DEPENDS ??= ""
 
+# Image types of this recipe whose deployed artifacts are packaged, e.g. "ext4".
+# They are passed to IMAGE_TYPEDEP:<image type>, which makes image.bbclass build
+# them (even if they are not in IMAGE_FSTYPES) and run their do_image_<type>
+# tasks before the package is created. Like PARTUP_PACKAGE_FILES and
+# PARTUP_LAYOUT_CONFIG, every flash type needs its own variable
+# (PARTUP_IMAGE_TYPEDEP_<type>); there is no fallback to the unsuffixed one and
+# no default: leaving it unset is an error. Set it to "" for a package that
+# contains no artifacts of this recipe, only files deployed by other recipes.
+# The variable is deliberately not declared here, so that unset and "" can be
+# told apart.
+
 PARTUP_LAYOUT_CONFIG ??= "${IMAGE_LINK_NAME}.yaml"
 PARTUP_SEARCH_PATH ?= "${THISDIR}:${@':'.join('%s/files/partup' % p for p in '${BBPATH}'.split(':'))}"
 PARTUP_LAYOUT_CONFIG_FULL_PATH = "${@bb.utils.which(d.getVar('PARTUP_SEARCH_PATH'), d.getVar('PARTUP_LAYOUT_CONFIG'))}"
@@ -42,6 +53,12 @@ PARTUP_FLASH_TYPE_DEFAULT ??= "mmc"
 PARTUP_FLASH_TYPES ??= ""
 PARTUP_FLASH_TYPES_AUTO ??= "0"
 PARTUP_FLASH_TYPES_NAMING ??= "0"
+
+# IMAGE_TYPES is the documentation-only list of image types a build can request.
+# oe-core never reads it back, and neither does this class; we only add our own
+# types to it for discoverability, as dm-verity-img and uefi_capsule do. The
+# image types of the additional flash types are added when they are enabled.
+IMAGE_TYPES += "partup"
 
 PARTUP_BUILD_DIR = "${WORKDIR}/build-partup"
 
@@ -157,20 +174,6 @@ def partup_layout_config(d, t):
     with open(config_out, 'w') as f:
         f.write(re.sub(r'[\t ]+\n', r'\n', content, flags=reflags))
 
-# Image types the package payloads depend on, e.g. ext4 or ubifs. IMAGE_TYPES
-# is set by image_types.bbclass; it is empty for recipes that honour
-# IMAGE_CLASSES without inheriting image.bbclass (see the handler guard).
-def partup_typedeps(d, files):
-    fstypes = []
-    for t in (d.getVar('IMAGE_TYPES') or '').split():
-        if t.startswith('partup'):
-            continue
-        for p in files.split():
-            if p.endswith(t) and t not in fstypes:
-                fstypes.append(t)
-                break
-    return ' '.join(fstypes)
-
 def partup_define_python_task(d, name, body):
     d.setVar(name, body)
     d.setVarFlag(name, 'python', '1')
@@ -179,11 +182,15 @@ def partup_define_python_task(d, name, body):
     d.setVarFlag(name, 'lineno', '1')
 
 # Register image types, tasks and directories for all requested flash types.
-# This must run before image.bbclass evaluates IMAGE_FSTYPES, hence the event.
+# The handler runs on RecipePreFinalise, the last point before image.bbclass
+# generates the do_image_<type> tasks in its anonymous python function, so the
+# image types appended to IMAGE_FSTYPES and the IMAGE_TYPEDEP values set here
+# are picked up. An anonymous python function of this class would run too late:
+# those run in inheritance order and image.bbclass is inherited first.
 def partup_setup_flash_types(d):
     # IMAGE_CLASSES is honoured by classes other than image.bbclass, e.g.
-    # baremetal-image. Those have neither IMAGE_TYPES nor the do_image_<type>
-    # task generation this class builds on, so they are not partup recipes.
+    # baremetal-image. Those have no IMAGE_FSTYPES task generation to build on,
+    # so they are not partup recipes.
     if not bb.data.inherits_class('image', d):
         return
 
@@ -221,6 +228,8 @@ def partup_setup_flash_types(d):
     for t in active:
         fs = partup_fstype(d, t)
         tag = partup_tag(d, t)
+        if not partup_is_default(d, t):
+            d.appendVar('IMAGE_TYPES', ' ' + fs)
         files = partup_typevar(d, 'PARTUP_PACKAGE_FILES', t)
         if not files:
             bb.fatal("partup: flash type '%s' is built but PARTUP_PACKAGE_FILES%s "
@@ -230,7 +239,20 @@ def partup_setup_flash_types(d):
         image_task = 'do_image_' + fs.replace('-', '_')
 
         # Packaging; ${IMAGE_NAME} is resolved when the task runs
-        typedeps = partup_typedeps(d, files)
+        typedeps_var = 'PARTUP_IMAGE_TYPEDEP' + tag
+        typedeps = d.getVar(typedeps_var)
+        if typedeps is None:
+            bb.fatal("partup: %s is not set for flash type '%s'; list the image "
+                     "types of this recipe whose artifacts are in "
+                     "PARTUP_PACKAGE_FILES%s, or set it to \"\" if the package "
+                     "contains no artifacts of this recipe" % (typedeps_var, t, tag))
+        for dep in typedeps.split():
+            if not d.getVar('IMAGE_CMD:' + dep.split('.')[0]):
+                bb.fatal("partup: %s lists '%s', which has no IMAGE_CMD" % (typedeps_var, dep))
+        if not typedeps.split():
+            bb.note("partup: flash type '%s' has no image type dependencies, "
+                    "PARTUP_PACKAGE_FILES%s must list only files deployed by "
+                    "other recipes (PARTUP_PACKAGE_DEPENDS%s)" % (t, tag, tag))
 
         d.setVar('IMAGE_CMD:' + fs, "partup_package '%s' '${PARTUP_PACKAGE_SUFFIX}' ${PARTUP_PACKAGE_FILES%s}" % (partup_type_dir(d, t, False), tag))
         d.setVar('IMAGE_TYPEDEP:' + fs, typedeps)
@@ -241,7 +263,8 @@ def partup_setup_flash_types(d):
         # Staging and layout
         partup_define_python_task(d, copy_task, "    partup_copy_source_files(d, '%s')\n" % t)
         partup_define_python_task(d, layout_task, "    partup_layout_config(d, '%s')\n" % t)
-        d.appendVarFlag(copy_task, 'vardeps', ' PARTUP_PACKAGE_FILES' + tag)
+        d.appendVarFlag(copy_task, 'vardeps',
+                        ' PARTUP_PACKAGE_FILES%s PARTUP_IMAGE_TYPEDEP%s' % (tag, tag))
         deps = []
         for dep in partup_typevar(d, 'PARTUP_PACKAGE_DEPENDS', t).split():
             deps.append(dep if ':' in dep else dep + ':do_deploy')
